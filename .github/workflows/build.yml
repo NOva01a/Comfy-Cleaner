@@ -1,0 +1,104 @@
+# Tests the app on GitHub's Windows machines and publishes it.
+#
+# - Every push to a branch: runs the tests, then publishes the build as the rolling
+#   pre-release "test-<branch>" (the app's "Test builds" update channel).
+# - Pushing a tag like v0.7.0: the same, published as a normal release (the "Stable
+#   releases" channel). The tag must match APP_VERSION in app/comfy_cleaner.py.
+# - Pull requests: tests only.
+# Every run also keeps the files under the run's Artifacts.
+name: Build
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write   # to publish releases
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  APP_ID: comfy-cleaner
+  SETUP_NAME: ComfyCleaner-Setup
+  SETUP_TITLE: Comfy Cleaner
+  APP_REL: app
+  INCLUDE: Setup.bat|README.txt|requirements.txt|setup|app
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12 (same version the setup uses)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install the app's libraries
+        run: python -m pip install -r requirements.txt
+
+      - name: Smoke test
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python tools/smoke_test.py
+
+      - name: Updater test
+        run: python tools/update_test.py
+
+      - name: Read version
+        id: ver
+        shell: bash
+        run: |
+          v=$(python -c "import re; print(re.search(r'^APP_VERSION = \"([^\"]+)\"', open('app/comfy_cleaner.py', encoding='utf-8').read(), re.M).group(1))")
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          if [ "${{ github.ref_type }}" = "tag" ] && [ "${{ github.ref_name }}" != "v$v" ]; then
+            echo "::error::Tag ${{ github.ref_name }} doesn't match the app version ($v). Update APP_VERSION first."
+            exit 1
+          fi
+
+      - name: Package
+        shell: bash
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [ "$REF_TYPE" = "tag" ]; then CHANNEL=stable; BRANCH=main; else CHANNEL=test; BRANCH="$REF_NAME"; fi
+          IFS='|' read -ra ITEMS <<< "$INCLUDE"
+          python tools/make_release.py --app-id "$APP_ID" --repo "${{ github.repository }}" \
+            --version "${{ steps.ver.outputs.version }}" --build "${{ github.run_number }}" \
+            --channel "$CHANNEL" --branch "$BRANCH" --commit "${{ github.sha }}" \
+            --setup-name "$SETUP_NAME v${{ steps.ver.outputs.version }}" \
+            --app-rel "$APP_REL" --requirements requirements.txt --include "${ITEMS[@]}"
+
+      - name: Keep the files with this run
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.SETUP_NAME }} v${{ steps.ver.outputs.version }} build ${{ github.run_number }}
+          path: dist/*
+
+      - name: Publish release
+        if: github.event_name == 'push'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          shopt -s nullglob
+          FILES=(dist/*.zip dist/update.json)
+          if [ "$REF_TYPE" = "tag" ]; then
+            gh release create "$REF_NAME" "${FILES[@]}" --title "$SETUP_TITLE $REF_NAME" \
+              --notes-file dist/notes.txt --latest --verify-tag
+          else
+            TAG="test-$(echo "$REF_NAME" | sed -E 's/[^A-Za-z0-9._-]+/-/g; s/^-+|-+$//g')"
+            gh release delete "$TAG" --cleanup-tag --yes 2>/dev/null || true
+            gh release create "$TAG" "${FILES[@]}" --prerelease --latest=false --target "${{ github.sha }}" \
+              --title "$SETUP_TITLE test build ${{ github.run_number }} ($REF_NAME)" --notes-file dist/notes.txt
+          fi

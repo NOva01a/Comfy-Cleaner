@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+# an installed copy or test install inside the repo
+python/
+Comfy Cleaner/
+settings.ini
+.update/
+app.previous/
+update-result.json
+dist/
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini

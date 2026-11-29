@@ -1,0 +1,3 @@
+PySide6-Essentials==6.12.0
+send2trash==2.2.0
+pylnk3==0.4.3
