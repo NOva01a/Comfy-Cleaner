@@ -79,7 +79,7 @@ def main():
 
     try:
         notes = subprocess.run(["git", "log", "-1", "--pretty=%B"], capture_output=True, text=True,
-                               check=True).stdout.strip()
+                               encoding="utf-8", errors="replace", check=True).stdout.strip()  # not cp1252
     except (OSError, subprocess.CalledProcessError):
         notes = ""
     manifest = {**info, "repo": a.repo, "commit": a.commit, "sha256": hashlib.sha256(data).hexdigest(),
