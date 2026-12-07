@@ -2,8 +2,10 @@
 
 A small Windows app that finds leftover files from ComfyUI / Comfy Desktop (generation temp files, the app window's caches, installer downloads, logs, the uv package cache) and lets you review them before deleting, to the Recycle Bin by default. Models, custom nodes, the ComfyUI Python environment and saved workflows are never touched.
 
+## [⬇ Download: go to the Releases page](https://github.com/NOva01a/Comfy-Cleaner/releases)
+
 ## Install
-1. Download **ComfyCleaner-Setup v… .zip** from [Releases](../../releases/latest) and unzip it.
+1. Download **ComfyCleaner-Setup v… .zip** from [Releases](https://github.com/NOva01a/Comfy-Cleaner/releases) and unzip it.
 2. Run **Setup.bat** and pick a folder. It downloads the official Python from python.org and the libraries in `requirements.txt`, and builds a portable "Comfy Cleaner" folder. No Python install needed, and it works with Windows Smart App Control on.
 
 ## Updates
