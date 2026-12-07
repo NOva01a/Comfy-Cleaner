@@ -4,7 +4,7 @@ Writes to dist/:
   <setup name>.zip    the full setup, as before, with build_info.json in the app folder
   app-update.zip      only the app folder (top-level "app/"), for the in-app updater
   update.json         what the updater checks: app, repo, version, build, libraries, size, SHA-256
-  notes.txt           release notes (the commit message)
+  notes.txt           release page text (install instructions)
 
 python tools/make_release.py --app-id desktop-gallery --repo owner/name --version 0.7.0 --build 42
     --channel test --branch mcp --commit <sha> --setup-name "Desktop Gallery Setup v0.7.0"
@@ -12,6 +12,7 @@ python tools/make_release.py --app-id desktop-gallery --repo owner/name --versio
 """
 import argparse
 import hashlib
+import re
 import json
 import os
 import shutil
@@ -82,6 +83,9 @@ def main():
                                encoding="utf-8", errors="replace", check=True).stdout.strip()  # not cp1252
     except (OSError, subprocess.CalledProcessError):
         notes = ""
+    # drop commit trailers (Co-Authored-By:, Claude-Session:, ...) so they don't show in the app
+    notes = "\n".join(l for l in notes.splitlines()
+                      if not re.match(r"^(Co-Authored-By|Claude-Session|Signed-off-by):", l, re.I)).strip()
     manifest = {**info, "repo": a.repo, "commit": a.commit, "sha256": hashlib.sha256(data).hexdigest(),
                 "size": len(data), "notes": notes[:20000]}
     (out / "update.json").write_text(json.dumps(manifest, indent=1), encoding="utf-8")
@@ -89,8 +93,8 @@ def main():
     head = (f"{kind} {a.version}, build {a.build}" + (f", branch `{a.branch}`" if a.channel == "test" else "")
             + f".\n\n**To install:** download **{setup_zip.name}** below, unzip it and run the setup.\n"
             "(Not \"Source code\": GitHub adds those links to every release; they're the raw project files.)\n"
-            "**Already installed?** Use the app's update button instead.\n\n---\n\n")
-    (out / "notes.txt").write_text(head + notes, encoding="utf-8")
+            "**Already installed?** Use the app's update button instead.\n")
+    (out / "notes.txt").write_text(head, encoding="utf-8")  # commit message stays off the release page
     shutil.rmtree(kit)
     for p in sorted(out.iterdir()):
         print(f"{p.name}  {p.stat().st_size:,} bytes")
