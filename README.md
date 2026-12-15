@@ -1,6 +1,6 @@
 # Comfy Cleaner
 
-A small Windows app that finds leftover files from ComfyUI / Comfy Desktop (generation temp files, the app window's caches, installer downloads, logs, the uv package cache) and lets you review them before deleting, to the Recycle Bin by default. Models, custom nodes, the ComfyUI Python environment and saved workflows are never touched.
+A small Windows app that finds leftover files from ComfyUI / Comfy Desktop (generation temp files, the app window's caches, installer downloads, logs, the uv package cache) and lets you review them before deleting, to the Recycle Bin by default. Works with Comfy Desktop 1.2+ (reads its build list and folder settings, any drive) and the older ComfyUI Desktop. Models, custom nodes, the ComfyUI Python environment, snapshots and saved workflows are never touched.
 
 ## [⬇ Download: go to the Releases page](https://github.com/NOva01a/Comfy-Cleaner/releases)
 
@@ -19,7 +19,7 @@ app/                        the program (comfy_cleaner.py, app_tools.py for shor
 app/app_updater.py,         in-app updates, shared with Desktop Gallery and Audio Converter:
   update_dialog.py,           GitHub lookup + checks, the Updates window,
   update_helper.py            and the folder swap after the app closes
-tools/                      smoke_test.py, update_test.py, make_release.py (used by the build)
+tools/                      smoke_test.py, scan_test.py, update_test.py, make_release.py (used by the build)
 .github/workflows/build.yml tests on Windows; every push publishes the pre-release test-<branch>,
                             a tag v<APP_VERSION> publishes a release
 ```

@@ -1,12 +1,18 @@
-Comfy Cleaner 1.3.0
+Comfy Cleaner 1.4.0
 ===================
 Finds leftover ComfyUI / Comfy Desktop files and lets you review them before deleting
 (to the Recycle Bin by default). Light, dark or "follow Windows" theme: top-right of the window.
 
 Ticked by default:   temp/preview images, the desktop app window's cache
 Optional (unticked): installer download cache, logs, uv package cache, input folder, output folder
+Comfy Desktop 1.2+:  reads Comfy Desktop's own build list and settings, so it also finds builds
+                     on other drives or in folders you chose, shared input/output/model/cache
+                     folders you moved, temp folders set in a build's startup arguments, each
+                     build's logs folder and window cache, and Comfy Desktop's update downloads.
 Never touched:       models (checkpoints, diffusion models, VAE, text encoders, LoRAs, ...),
-                     custom_nodes, the ComfyUI Python environment, saved workflows/settings,
+                     every model folder set in Comfy Desktop, custom_nodes, the ComfyUI Python
+                     environment, snapshots, model downloads in progress, saved workflows/settings,
+                     sign-ins / local storage of the app window,
                      and anything reached through a link/junction.
 
 In the Comfy Cleaner folder

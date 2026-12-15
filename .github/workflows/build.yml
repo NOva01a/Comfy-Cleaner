@@ -49,6 +49,11 @@ jobs:
           QT_QPA_PLATFORM: offscreen
         run: python tools/smoke_test.py
 
+      - name: Scanner test (fake Comfy Desktop layout)
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python tools/scan_test.py
+
       - name: Updater test
         run: python tools/update_test.py
 

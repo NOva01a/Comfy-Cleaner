@@ -1,4 +1,4 @@
-Comfy Cleaner 1.3.0 - setup
+Comfy Cleaner 1.4.0 - setup
 ===========================
 1. Extract this zip.
 2. Double-click Setup.bat.

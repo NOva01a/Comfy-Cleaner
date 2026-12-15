@@ -37,7 +37,7 @@ except ImportError:  # app still works, but only permanent delete is possible
     HAVE_TRASH = False
 
 APP_NAME = "Comfy Cleaner"
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.4.0"
 
 # key: (label, ticked by default, explanation)
 CATEGORIES: dict[str, tuple[str, bool, str]] = {
@@ -103,7 +103,8 @@ class Entry:
 # ---------------------------------------------------------------- safety rules
 # Folder names inside a ComfyUI install / shared folder that are never touched.
 FORBIDDEN_DIR_NAMES = {"models", "custom_nodes", ".venv", "venv", "python_embeded", "python_embedded",
-                       "comfy", "comfy_extras", "app", "web", "ComfyUI-Manager"}
+                       "comfy", "comfy_extras", "app", "web", "ComfyUI-Manager",
+                       ".snapshots", ".desktop2-downloads"}   # Comfy Desktop 1.2 snapshots / model downloads in progress
 # Model weights are never deleted unless they sit in output/ (e.g. Save Checkpoint / Save LoRA nodes).
 MODEL_EXT = {".safetensors", ".sft", ".ckpt", ".pt", ".pth", ".bin", ".gguf", ".onnx", ".pkl", ".engine"}
 FORBIDDEN_ROOTS: set[str] = set()   # filled in by the scanner
@@ -158,20 +159,140 @@ def is_comfy_root(p: Path) -> bool:
     return (p / "main.py").is_file() or ((p / "input").is_dir() and (p / "output").is_dir())
 
 
+# Names Comfy Desktop has used for its app-data folder (newest first). The older
+# ComfyUI Desktop ("Legacy Desktop") used "ComfyUI".
+DESKTOP_APPDATA_NAMES = ["Comfy Desktop", "ComfyUI Desktop 2.0", "ComfyUI Launcher", "comfyui-desktop-2",
+                         "comfyui-launcher", "ComfyUI"]
+
+
 def app_data_dirs() -> list[Path]:
     home = Path.home()
-    cands = [
-        env_path("APPDATA", "Comfy Desktop"), env_path("APPDATA", "ComfyUI"),
+    cands = [env_path("APPDATA", n) for n in DESKTOP_APPDATA_NAMES] + [
         home / "Library/Application Support/Comfy Desktop", home / "Library/Application Support/ComfyUI",
-        home / ".config/comfyui-desktop-2", home / ".config/ComfyUI",
+        home / ".config/comfyui-desktop-2", home / ".config/Comfy Desktop", home / ".config/ComfyUI",
+        home / ".local/share/comfyui-desktop-2",
     ]
-    return [p for p in cands if p and p.is_dir()]
+    out, seen = [], set()
+    for p in cands:
+        if p and p.is_dir() and real(str(p)) not in seen:
+            seen.add(real(str(p)))
+            out.append(p)
+    return out
 
 
-def find_installs(extra: list[str]) -> list[Path]:
+def _read_json(path: Path):
+    for p in (path, path.with_name(path.name + ".bak")):   # Comfy Desktop keeps a .bak copy
+        try:
+            return json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+def _arg_value(args: str, flag: str) -> str | None:
+    """Value of a ComfyUI command-line flag in a startup-arguments string (last one wins)."""
+    try:
+        import shlex
+        parts = shlex.split(args, posix=(os.name != "nt"))
+    except ValueError:
+        parts = args.split()
+    val = None
+    for i, a in enumerate(parts):
+        if a == flag and i + 1 < len(parts):
+            val = parts[i + 1]
+        elif a.startswith(flag + "="):
+            val = a.split("=", 1)[1]
+    return val.strip('"') if val else None
+
+
+def data_roots() -> list[Path]:
+    """Where Comfy Desktop 1.2+ keeps ComfyUI-Installs / ComfyUI-Shared / ComfyUI-Cache.
+    System drive: %LOCALAPPDATA%\\Comfy-Desktop (older setups: the user folder).
+    App installed on another drive: <drive>:\\Comfy-Desktop."""
+    roots = [env_path("LOCALAPPDATA", "Comfy-Desktop"), Path.home()]
+    if os.name == "nt":
+        import string
+        for letter in string.ascii_uppercase:
+            p = Path(f"{letter}:\\Comfy-Desktop")
+            try:
+                if p.is_dir():
+                    roots.append(p)
+            except OSError:
+                pass
+    return [r for r in roots if r]
+
+
+@dataclass
+class DesktopInfo:
+    """What Comfy Desktop's own settings.json and installations.json say."""
+    builds: list[dict]            # {"name", "path", "temp", "input", "output"}
+    shared_input: list[Path]
+    shared_output: list[Path]
+    model_dirs: list[Path]        # never touched
+    cache_dirs: list[Path]        # installer download cache
+    install_dirs: list[Path]      # folders new builds go into
+
+
+def desktop_info() -> DesktopInfo:
+    info = DesktopInfo([], [], [], [], [], [])
+    for ad in app_data_dirs():
+        st = _read_json(ad / "settings.json")
+        if isinstance(st, dict):
+            for key, lst in (("inputDir", info.shared_input), ("outputDir", info.shared_output),
+                             ("cacheDir", info.cache_dirs), ("installDir", info.install_dirs)):
+                if isinstance(st.get(key), str) and st[key].strip():
+                    lst.append(Path(st[key]))
+            for m in st.get("modelsDirs") or []:
+                if isinstance(m, str) and m.strip():
+                    info.model_dirs.append(Path(m))
+        recs = _read_json(ad / "installations.json")
+        for rec in recs if isinstance(recs, list) else []:
+            if not isinstance(rec, dict) or not isinstance(rec.get("installPath"), str) or not rec["installPath"]:
+                continue   # Comfy Cloud / remote builds have no local folder
+            for key in ("modelDirs",):
+                for m in rec.get(key) or []:
+                    if isinstance(m, str) and m.strip():
+                        info.model_dirs.append(Path(m))
+            if isinstance(rec.get("modelDirsPrimary"), str) and rec["modelDirsPrimary"]:
+                info.model_dirs.append(Path(rec["modelDirsPrimary"]))
+            args = rec.get("launchArgs") if isinstance(rec.get("launchArgs"), str) else ""
+            b = {"name": str(rec.get("name") or Path(rec["installPath"]).name), "path": Path(rec["installPath"]),
+                 "id": str(rec.get("id") or ""),
+                 "base": Path(rec["adoptedBaseDir"]) if isinstance(rec.get("adoptedBaseDir"), str)
+                 and rec.get("adoptedBaseDir") else None}
+            for key, flag in (("temp", "--temp-directory"), ("input", "--input-directory"),
+                              ("output", "--output-directory")):
+                v = _arg_value(args, flag) if args else None
+                b[key] = Path(v) if v else None
+            if b["input"] is None and rec.get("useSharedInput") is False and isinstance(rec.get("inputDir"), str) \
+                    and rec["inputDir"]:
+                b["input"] = Path(rec["inputDir"])
+            if b["output"] is None and rec.get("useSharedOutput") is False and isinstance(rec.get("outputDir"), str) \
+                    and rec["outputDir"]:
+                b["output"] = Path(rec["outputDir"])
+            info.builds.append(b)
+    for r in data_roots():
+        info.model_dirs.append(r / "ComfyUI-Shared" / "models")
+        info.cache_dirs.append(r / "ComfyUI-Cache" / "download-cache")
+        info.install_dirs.append(r / "ComfyUI-Installs")
+    return info
+
+
+def too_broad(p: Path) -> bool:
+    """A drive root, the user folder or one of its direct parents is never cleaned as a whole."""
+    try:
+        r = Path(real(str(p)))
+        home = Path(real(str(Path.home())))
+    except OSError:
+        return True
+    return r.parent == r or r == home or within(str(home), str(r))
+
+
+def find_installs(extra: list[str], info: DesktopInfo | None = None) -> list[Path]:
     home = Path.home()
+    info = info or desktop_info()
     cands: list[Path] = []
-    # Older ComfyUI Desktop stores its install location in config.json
+    # Legacy (1.x) ComfyUI Desktop stores its data folder in config.json -> basePath
     for d in app_data_dirs():
         cfg = d / "config.json"
         if cfg.is_file():
@@ -182,9 +303,17 @@ def find_installs(extra: list[str]) -> list[Path]:
             except (OSError, ValueError, AttributeError):
                 pass
     cands.append(home / "Documents" / "ComfyUI")
+    # Comfy Desktop builds listed in its installations.json (any drive / any chosen folder)
+    for b in info.builds:
+        cands += [b["path"], b["path"] / "ComfyUI"]
+        if b["base"]:
+            cands.append(b["base"])
     # Comfy Desktop (multi-install): one folder per installation, ComfyUI may be one level down
-    for parent in (env_path("LOCALAPPDATA", "Comfy-Desktop", "ComfyUI-Installs"), home / "ComfyUI-Installs",
-                   env_path("LOCALAPPDATA", "Comfy-Desktop", "ComfyUI-Shared"), home / "ComfyUI-Shared"):
+    parents = [*info.install_dirs, home / "ComfyUI-Installs", home / "ComfyUI-Shared",
+               env_path("LOCALAPPDATA", "Comfy-Desktop", "ComfyUI-Installs"),
+               env_path("LOCALAPPDATA", "Comfy-Desktop", "ComfyUI-Shared"),
+               *[r / "ComfyUI-Shared" for r in data_roots()]]
+    for parent in parents:
         if parent and parent.is_dir():
             cands.append(parent)
             for inst in safe_dirs(parent):
@@ -306,8 +435,12 @@ class Scanner(QThread):
         self.extra = extra
 
     def _files(self, out: list[Entry], cat: str, folder: Path, label: str):
-        if not folder.is_dir():
+        if not folder or not folder.is_dir():
             return
+        key = real(str(folder))
+        if key in self.scanned or too_broad(folder) or any(within(key, fr) for fr in FORBIDDEN_ROOTS):
+            return
+        self.scanned.add(key)
         self.progress.emit(f"Scanning {folder} ...")
         for path, st in walk_files(folder):
             rel = os.path.relpath(path, folder)
@@ -319,70 +452,129 @@ class Scanner(QThread):
                              st.st_size, st.st_mtime, base=str(folder)))
 
     def _folder(self, out: list[Entry], cat: str, folder: Path, name: str, desc: str):
-        if not folder.is_dir():
+        if not folder or not folder.is_dir():
             return
+        key = real(str(folder))
+        if key in self.scanned or too_broad(folder) or any(within(key, fr) for fr in FORBIDDEN_ROOTS):
+            return
+        self.scanned.add(key)
         self.progress.emit(f"Measuring {folder} ...")
         size, n, newest = dir_stats(folder)
         if n:
             out.append(Entry(cat, str(folder), name, f"Folder ({n:,} files)", desc, size, newest,
                              folder_contents=True, count=n, base=str(folder)))
 
+    def _logs(self, out: list[Entry], folder: Path, pattern: str, label: str, shown_from: Path):
+        try:
+            files = list(folder.glob(pattern)) if folder.is_dir() else []
+        except OSError:
+            files = []
+        for f in files:
+            k = real(str(f))
+            if k in self.scanned or not f.is_file():
+                continue
+            self.scanned.add(k)
+            try:
+                st = f.stat()
+            except OSError:
+                continue
+            out.append(Entry("logs", str(f), f"{label}{f.relative_to(shown_from)}", "Log file",
+                             describe("logs", f.name), st.st_size, st.st_mtime, base=str(f)))
+
     def run(self):
         out: list[Entry] = []
-        installs = find_installs(self.extra)
+        self.scanned: set[str] = set()
+        info = desktop_info()
+        installs = find_installs(self.extra, info)
         multi = len(installs) > 1
         FORBIDDEN_ROOTS.clear()
         home = Path.home()
-        shared = [env_path("LOCALAPPDATA", "Comfy-Desktop", "ComfyUI-Shared"), home / "ComfyUI-Shared"]
-        for r in [*installs, *[s for s in shared if s]]:
+        shared = [env_path("LOCALAPPDATA", "Comfy-Desktop", "ComfyUI-Shared"), home / "ComfyUI-Shared",
+                  *[r / "ComfyUI-Shared" for r in data_roots()]]
+        builds_by_dir = {}
+        for b in info.builds:
+            for d in (b["path"], b["path"] / "ComfyUI", b["base"]):
+                if d:
+                    builds_by_dir.setdefault(real(str(d)), b)
+        build_dirs = [b["path"] for b in info.builds] + [b["base"] for b in info.builds if b["base"]]
+        for r in [*installs, *build_dirs, *[s for s in shared if s]]:
             for name in FORBIDDEN_DIR_NAMES:
                 if (r / name).exists():
                     FORBIDDEN_ROOTS.add(real(str(r / name)))
+        for m in info.model_dirs:   # model folders from Comfy Desktop's settings, wherever they are
+            FORBIDDEN_ROOTS.add(real(str(m)))
         for s in shared:  # shared folder holds models etc.; only its temp/input/output may be cleaned
             if s and s.is_dir():
                 for c in safe_dirs(s):
                     if c.name.lower() not in ("temp", "input", "output"):
                         FORBIDDEN_ROOTS.add(real(str(c)))
         for root in installs:
-            label = f"[{root.parent.name}/{root.name}] " if multi and root.name.lower() == "comfyui" else (
-                f"[{root.name}] " if multi else "")
+            b = builds_by_dir.get(real(str(root)))
+            if b and multi:
+                label = f"[{b['name']}] "
+            else:
+                label = f"[{root.parent.name}/{root.name}] " if multi and root.name.lower() == "comfyui" else (
+                    f"[{root.name}] " if multi else "")
             self._files(out, "temp", root / "temp", label)
             self._files(out, "input", root / "input", label)
             self._files(out, "output", root / "output", label)
             for logdir in (root, root / "user"):
-                try:
-                    for f in logdir.glob("comfyui*.log*"):
-                        st = f.stat()
-                        out.append(Entry("logs", str(f), f"{label}{f.relative_to(root)}", "Log file",
-                                         describe("logs", f.name), st.st_size, st.st_mtime, base=str(f)))
-                except OSError:
-                    pass
+                self._logs(out, logdir, "comfyui*.log*", label, root)
 
-        home = Path.home()
+        # Comfy Desktop builds: folders set by the build's startup arguments, and its own logs folder
+        for b in info.builds:
+            label = f"[{b['name']}] "
+            for cat in ("temp", "input", "output"):
+                if b.get(cat):
+                    self._files(out, cat, b[cat], label)
+            self._logs(out, b["path"] / "logs", "comfyui*.log*", label, b["path"])
+        # Shared input/output folders chosen in Comfy Desktop's settings
+        shared_label = "[Shared] " if multi or info.builds else ""
+        for d in info.shared_input:
+            self._files(out, "input", d, shared_label)
+        for d in info.shared_output:
+            self._files(out, "output", d, shared_label)
+
         appdirs = app_data_dirs()
         for ad in appdirs:
             for sub in BROWSER_CACHE_DIRS:
                 self._folder(out, "browser", ad / sub, f"{ad.name}/{sub}",
                              "Desktop app window cache - rebuilt automatically")
+            # Comfy Desktop 1.2+: each build / Cloud / sign-in window has its own browser profile.
+            # Only the cache folders are offered - sign-ins, settings and local storage stay.
+            names = {b["id"]: b["name"] for b in info.builds if b["id"]}
+            for part in safe_dirs(ad / "Partitions"):
+                who = names.get(part.name, part.name)
+                for sub in BROWSER_CACHE_DIRS:
+                    self._folder(out, "browser", part / sub, f"{ad.name}/Partitions/{part.name}/{sub}",
+                                 f"Window cache for '{who}' - rebuilt automatically")
         log_dirs = [ad / "logs" for ad in appdirs] + [home / "Library/Logs/Comfy Desktop"]
         for ld in log_dirs:
             if ld.is_dir():
                 for path, st in walk_files(ld):
+                    if real(path) in self.scanned:
+                        continue
+                    self.scanned.add(real(path))
                     out.append(Entry("logs", path, f"{ld.parent.name}/logs/{os.path.relpath(path, ld)}",
                                      "Log file", describe("logs", os.path.basename(path)), st.st_size, st.st_mtime,
                                      base=str(ld)))
 
+        for c in info.cache_dirs:  # where Comfy Desktop's settings / defaults put the download cache
+            self._folder(out, "download", c, str(c), "Downloaded ComfyUI bundles for new installs")
         dl_bases = [env_path("LOCALAPPDATA", "Comfy-Desktop"), home / ".cache/comfyui-desktop-2",
-                    home / "Library/Caches/Comfy Desktop", *appdirs]
-        seen_dl = set()
+                    home / "Library/Caches/Comfy Desktop", *appdirs, *data_roots()]
         for base in dl_bases:
-            if not base or not base.is_dir():
+            if not base or not base.is_dir() or base == home:
                 continue
             for d in [base, *safe_dirs(base)]:
                 for c in safe_dirs(d):
-                    if "download-cache" in c.name.lower() and c.resolve() not in seen_dl:
-                        seen_dl.add(c.resolve())
+                    if "download-cache" in c.name.lower():
                         self._folder(out, "download", c, str(c), "Downloaded ComfyUI bundles for new installs")
+        # Comfy Desktop's own app-update downloads
+        for upd in (env_path("LOCALAPPDATA", "comfyui-desktop-2-updater"), home / ".cache/comfyui-desktop-2-updater",
+                    home / "Library/Caches/comfyui-desktop-2-updater"):
+            if upd:
+                self._folder(out, "download", upd, str(upd), "Downloaded Comfy Desktop app updates")
 
         for uv in (env_path("LOCALAPPDATA", "uv", "cache"), home / ".cache/uv", home / "Library/Caches/uv"):
             if uv:
