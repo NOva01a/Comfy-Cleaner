@@ -26,7 +26,7 @@ def touch(p: Path, data=b"x"):
     p.write_bytes(data)
 
 
-tmp = Path(tempfile.mkdtemp(prefix="cc-scan-"))
+tmp = Path(os.path.realpath(tempfile.mkdtemp(prefix="cc-scan-")))   # long names, not RUNNER~1
 home, appdata, local = tmp / "home", tmp / "home/AppData/Roaming", tmp / "home/AppData/Local"
 other = tmp / "D"                                    # stands in for another drive
 for var, val in (("HOME", home), ("USERPROFILE", home), ("APPDATA", appdata), ("LOCALAPPDATA", local)):
@@ -108,8 +108,8 @@ entries = result["entries"]
 
 
 def found(sub, cat=None):
-    sub = os.path.normcase(str(sub))
-    return [e for e in entries if sub in os.path.normcase(e.path) and (cat is None or e.category == cat)]
+    sub = os.path.normcase(os.path.realpath(str(sub)) if os.path.isabs(str(sub)) else str(sub))
+    return [e for e in entries if sub in cc.real(e.path) and (cat is None or e.category == cat)]
 
 
 paths = [cc.real(e.path) for e in entries]
